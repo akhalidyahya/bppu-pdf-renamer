@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>BPPU PDF Renamer</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Tailwind (CDN) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        darkMode: "media",
+        theme: {
+          extend: {
+            colors: {
+              brand: {
+                50: "#f5f9ff",
+                100: "#e9f2ff",
+                200: "#cfe3ff",
+                300: "#a7cdff",
+                400: "#79aeff",
+                500: "#4a8cff",
+                600: "#2a67f3",
+                700: "#1f4fd1",
+                800: "#1d42a6",
+                900: "#1c3a85",
+              },
+            },
+          },
+        },
+      };
+    </script>
+    <meta name="color-scheme" content="light dark" />
+  </head>
+  <body
+    class="bg-gray-50 text-gray-900 dark:bg-gray-950 dark:text-gray-100 min-h-screen"
+  >
+    <div class="max-w-3xl mx-auto px-4 py-10">
+      <header class="mb-8 space-y-3">
+        <h1 class="text-3xl font-bold tracking-tight">BPPU PDF Renamer</h1>
+        <p class="text-gray-600 dark:text-gray-400">
+          Upload a <span class="font-medium">.zip</span> containing PDFs. I’ll
+          rename each file to:
+          <span
+            class="inline-block bg-gray-100 dark:bg-gray-800 px-2 py-0.5 rounded ml-1 font-mono text-sm"
+          >
+            YYYY_MM - NAMA_NOMORDOK_BPU_NOMOR_IDR#,###.pdf
+          </span>
+        </p>
+        <div
+          class="rounded-lg border border-green-200 dark:border-green-800 bg-green-50 dark:bg-green-900/30 px-4 py-2 text-sm text-green-700 dark:text-green-300"
+        >
+          🔒 All processing happens locally in your browser. Files are
+          <strong>never uploaded</strong> or stored on any server.
+        </div>
+      </header>
+
+      <main
+        class="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl shadow-sm"
+      >
+        <div class="p-6 space-y-6">
+          <!-- Controls -->
+          <div class="grid gap-4 sm:grid-cols-[1fr_auto] items-end">
+            <div>
+              <label for="zipInput" class="block text-sm font-medium mb-2"
+                >Select ZIP file</label
+              >
+              <input
+                id="zipInput"
+                type="file"
+                accept=".zip"
+                class="block w-full rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-4 py-3 text-sm shadow-sm focus:outline-none focus:ring-4 focus:ring-brand-200/70 dark:focus:ring-brand-800/40"
+              />
+              <p class="text-xs text-gray-500 mt-2">
+                Uses <span class="font-semibold">pdf.js 2.6.347</span> and
+                <span class="font-semibold">JSZip 3.10.1</span>. If a PDF fails
+                to parse, the original filename is kept.
+              </p>
+            </div>
+
+            <button
+              id="processBtn"
+              class="inline-flex items-center justify-center rounded-xl bg-brand-600 hover:bg-brand-700 active:bg-brand-800 text-white px-5 py-3 text-sm font-medium shadow-sm transition"
+            >
+              Process &amp; Download
+            </button>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <input
+              id="keepSlashes"
+              type="checkbox"
+              class="h-4 w-4 rounded border-gray-300 dark:border-gray-700 text-brand-600 focus:ring-brand-500"
+            />
+            <label for="keepSlashes" class="text-sm select-none">
+              Keep “/” inside filenames (creates folders inside the ZIP)
+            </label>
+          </div>
+
+          <!-- Status / Log -->
+          <div
+            class="rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950"
+          >
+            <div
+              class="px-4 py-3 border-b border-gray-200 dark:border-gray-800 flex items-center gap-2"
+            >
+              <div class="h-2 w-2 rounded-full bg-emerald-500"></div>
+              <span class="text-sm font-medium">Status</span>
+            </div>
+            <pre
+              id="log"
+              class="p-4 text-sm font-mono leading-6 max-h-80 overflow-auto whitespace-pre-wrap text-gray-800 dark:text-gray-200"
+            ></pre>
+          </div>
+        </div>
+      </main>
+
+      <footer class="mt-8 text-xs text-gray-500">
+        Tip: Toggle the checkbox if you want the “Nomor Dokumen” slashes to
+        create folders inside the ZIP structure.
+      </footer>
+    </div>
+
+    <!-- JSZip -->
+    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+
+    <!-- pdf.js (cdnjs v2.6.347) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.6.347/pdf.min.js"></script>
+    <script>
+      // Configure worker for this exact version (required for pdf.js 2.x)
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.6.347/pdf.worker.min.js";
+    </script>
+
+    <script>
+      // ---------- UI helpers ----------
+      const log = (msg) => {
+        const el = document.getElementById("log");
+        el.textContent += msg + "\n";
+        el.scrollTop = el.scrollHeight;
+      };
+
+      // ---------- Mapping ----------
+      const JENIS_TO_CODE = {
+        "bukti pembayaran": "BPU",
+        "bukti pemotongan": "BPU",
+        bppu: "BPU",
+        bppuext: "BPU",
+        "bppu ext": "BPU",
+      };
+
+      function mapJenisToCode(rawJenis, wholeText) {
+        if (rawJenis) {
+          const k = rawJenis.toLowerCase();
+          for (const key in JENIS_TO_CODE) {
+            if (k.includes(key)) return JENIS_TO_CODE[key];
+          }
+        }
+        if (/BPPU/i.test(wholeText) || /BPPUEXT/i.test(wholeText)) return "BPU";
+        return "BPU";
+      }
+
+      // ---------- Formatters ----------
+      function formatIDR(numStringOrNumber) {
+        let n = 0;
+        if (typeof numStringOrNumber === "number") {
+          n = numStringOrNumber | 0;
+        } else if (typeof numStringOrNumber === "string") {
+          const digits = numStringOrNumber.replace(/[^\d]/g, "");
+          n = digits ? parseInt(digits, 10) : 0;
+        }
+        return "IDR" + n.toLocaleString("en-US");
+      }
+
+      function sanitizeForFilename(s, keepSlashes = false) {
+        if (!s) return "UNKNOWN";
+        const base = keepSlashes
+          ? s.replace(/[<>:"\\|?*]/g, "-") // keep "/" only
+          : s.replace(/[\\/:*?"<>|]/g, "-"); // replace "/" too
+        return base.replace(/\s+/g, " ").trim();
+      }
+
+      // ---------- PDF text extraction ----------
+      async function pdfToText(uint8) {
+        const pdf = await pdfjsLib.getDocument({ data: uint8 }).promise;
+        let all = "";
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const page = await pdf.getPage(i);
+          const tc = await page.getTextContent();
+          const one = tc.items.map((it) => it.str).join(" ");
+          all += "\n" + one;
+        }
+        return all;
+      }
+
+      // ---------- Field extractors (tuned to your samples) ----------
+      function extractMasaPajak(text) {
+        const near =
+          text.match(
+            /M\s*A\s*S\s*A[\s]*P\s*A\s*J\s*A\s*K[\s\S]{0,60}\b(\d{1,2})-(\d{4})\b/i
+          ) || text.match(/\b(\d{1,2})-(\d{4})\b/);
+        if (!near) return null;
+        const mm = near[1].padStart(2, "0");
+        const yyyy = near[2];
+        return `${yyyy}_${mm}`;
+      }
+
+      function extractNomor(text) {
+        // ... 25035XBSI 06-2025
+        const m = text.match(/\b([A-Z0-9]{6,})\s+\d{1,2}-\d{4}\b/);
+        return m ? m[1] : null;
+      }
+
+      function extractNomorDokumen(text) {
+        const m = text.match(/Nomor\s+Dokumen\s*:\s*([A-Z0-9\-\/.]+)/i);
+        if (m) return m[1];
+        const m2 = text.match(/\b\d{2,}\/[^/\s]+\/\d{1,2}\/\d{4}\b/);
+        return m2 ? m2[0] : null;
+      }
+
+      // Triple-capture for table rows: DPP  TARIF  PPh  -> take 3rd number
+      function extractPajakPenghasilan(text) {
+        const start = text.search(/PAJAK\s+PENGHASILAN\s*\(Rp\)/i);
+        if (start < 0) return null;
+
+        const part = text.slice(start);
+        const markers = [
+          /B\.\s*8\b/i,
+          /Dokumen\s+Dasar/i,
+          /\bC\.\d\b/i,
+          /\bC\.\s*IDENTITAS\b/i,
+        ];
+        let cut = part.length;
+        for (const re of markers) {
+          const m = part.match(re);
+          if (m && m.index >= 0 && m.index < cut) cut = m.index;
+        }
+        const window = part.slice(0, cut > 80 ? cut : 500);
+
+        const tripleRe =
+          /(\d{1,3}(?:[.,]\d{3})*)\s+(\d{1,2}(?:,\d+)?)\s+(\d{1,3}(?:[.,]\d{3})*)/g;
+        const triples = [...window.matchAll(tripleRe)];
+        if (!triples.length) return null;
+
+        const pphRaw = triples[triples.length - 1][3];
+        return formatIDR(pphRaw);
+      }
+
+      // Stop at section markers (A./B./C.<digit>) or keywords like TANGGAL
+      function extractNama(text) {
+        let m = text.match(
+          /C\.3\s+NAMA\s+PEMOTONG\s+DAN\/ATAU\s+PEMUNGUT\s+PPh\s*:\s*([A-Z0-9 .,&()\/\-]+?)(?=\s+[ABC]\.\d|\s+TANGGAL\b|$)/i
+        );
+        if (m) return m[1].trim();
+
+        m = text.match(
+          /\bA\.2\s+NAMA\s*:\s*([A-Z0-9 .,&()\/\-]+?)(?=\s+[ABC]\.\d|\s+NOMOR\b|\s+TEMPAT\b|\s+OBJEK\b|$)/i
+        );
+        if (m) return m[1].trim();
+
+        m = text.match(
+          /C\.2\s+[^:]*:\s*.+?\s-\s*([A-Z0-9 .,&()\/\-]+?)(?=\s+[ABC]\.\d|$)/i
+        );
+        return m ? m[1].trim() : null;
+      }
+
+      function extractJenisDok(text) {
+        const m = text.match(/Jenis\s*Dokumen\s*:\s*([A-Za-z ]{3,})/i);
+        return m ? m[1].trim() : null;
+      }
+
+      function extractFields(txt) {
+        const text = txt.replace(/\s+/g, " ").trim();
+
+        const yearMonth = extractMasaPajak(text);
+        const nomor = extractNomor(text);
+        const nomorDok = extractNomorDokumen(text);
+        const pajakIDR = extractPajakPenghasilan(text);
+        const nama = extractNama(text) || "UNKNOWN";
+
+        const rawJenis = extractJenisDok(text);
+        const jenisCode = mapJenisToCode(rawJenis, text);
+
+        return { yearMonth, nama, nomorDok, jenisCode, nomor, pajakIDR };
+      }
+
+      function buildFilename(fields, keepSlashes = false) {
+        const yyyy_mm = fields.yearMonth || "0000_00";
+        const [yyyy = "0000", mm = "00"] = yyyy_mm.split("_");
+        const left = `${yyyy}_${mm}`;
+        const namaClean = sanitizeForFilename(fields.nama, false);
+        const nomorDokClean = sanitizeForFilename(
+          fields.nomorDok || "NODOK",
+          keepSlashes
+        );
+        const jenis = fields.jenisCode || "BPU";
+        const nomorClean = sanitizeForFilename(fields.nomor || "NONUM", false);
+        const amount = fields.pajakIDR || "IDR0";
+        return `${left} - ${namaClean}_${nomorDokClean}_${jenis}_${nomorClean}_${amount}.pdf`;
+      }
+
+      // ---------- Main ----------
+      document
+        .getElementById("processBtn")
+        .addEventListener("click", async () => {
+          const file = document.getElementById("zipInput").files[0];
+          const keepSlashes = document.getElementById("keepSlashes").checked;
+
+          if (!file) {
+            alert("Please choose a .zip file first.");
+            return;
+          }
+
+          log("📦 Reading zip…");
+          let zip;
+          try {
+            const arrayBuf = await file.arrayBuffer();
+            zip = await JSZip.loadAsync(arrayBuf);
+          } catch (e) {
+            log("❌ Failed to read the ZIP file. Is it a valid .zip?");
+            console.error(e);
+            return;
+          }
+
+          const outZip = new JSZip();
+          const pdfEntries = Object.values(zip.files).filter(
+            (f) => !f.dir && f.name.toLowerCase().endsWith(".pdf")
+          );
+          if (pdfEntries.length === 0) {
+            log("ℹ️ No PDFs found in the zip.");
+            return;
+          }
+
+          let i = 0,
+            renamed = 0;
+          for (const entry of pdfEntries) {
+            i++;
+            log(`(${i}/${pdfEntries.length}) Parsing ${entry.name} …`);
+            try {
+              const uint8 = await entry.async("uint8array");
+              let text = "";
+              try {
+                text = await pdfToText(uint8);
+              } catch (e) {
+                log("  ⚠️ Failed to extract text; keeping original name.");
+                outZip.file(entry.name.split("/").pop(), uint8);
+                continue;
+              }
+
+              const fields = extractFields(text);
+              const newName = buildFilename(fields, keepSlashes);
+
+              log(`  ✅ → ${newName}`);
+              outZip.file(newName, uint8);
+              renamed++;
+            } catch (e) {
+              log("  ⚠️ Error processing this PDF; keeping original name.");
+              console.error(e);
+              const blob = await entry.async("uint8array").catch(() => null);
+              if (blob) outZip.file(entry.name.split("/").pop(), blob);
+            }
+          }
+
+          log(`🗜️ Zipping ${renamed} file(s)…`);
+          const blob = await outZip.generateAsync({ type: "blob" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `renamed_${file.name}`;
+          a.click();
+          URL.revokeObjectURL(a.href);
+          log("🎉 Done");
+        });
+    </script>
+  </body>
+</html>
